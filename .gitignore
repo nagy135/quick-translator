@@ -1,3 +1,11 @@
 .build/
 .swiftpm/
 .DS_Store
+android/.gradle/
+android/.kotlin/
+android/.idea/
+android/local.properties
+android/**/build/
+android/*.iml
+server/quick-translator
+server/server
