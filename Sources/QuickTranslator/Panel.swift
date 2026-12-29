@@ -4,21 +4,39 @@ import SwiftUI
 
 private struct PanelView: View {
   @ObservedObject var model: Translator
-  let resize: (CGFloat) -> Void
+  @ObservedObject var history: History
+  let drawerHeight: CGFloat
+  let resize: (CGFloat, CGFloat) -> Void
   @FocusState private var focused: Bool
 
   var body: some View {
     VStack(spacing: 0) {
+      if history.isOpen {
+        HistoryDrawer(model: model, history: history).frame(height: drawerHeight)
+      }
       HStack(alignment: .firstTextBaseline, spacing: 12) {
         Image(systemName: "character.bubble").foregroundStyle(.secondary)
         TextField("Type or paste text", text: $model.text, axis: .vertical)
           .textFieldStyle(.plain)
-          .lineLimit(1...7)
+          .lineLimit(1...(history.isOpen ? 2 : 7))
           .focused($focused)
           .onAppear { focused = true }
+          .onChange(of: history.isOpen) { _, open in focused = !open }
+        Button {
+          history.toggle()
+        } label: {
+          HStack(spacing: 5) {
+            Image(systemName: "clock.arrow.circlepath").font(.system(size: 16))
+            key("⌘H")
+          }
+          .padding(6)
+          .background(
+            history.isOpen ? Color.accentColor.opacity(0.15) : Color.clear,
+            in: RoundedRectangle(cornerRadius: 8))
+        }.buttonStyle(.plain).help("History (⌘H)")
       }
       .font(.system(size: 19))
-      .padding(.horizontal, 20).padding(.vertical, 18).frame(minHeight: 62)
+      .padding(.horizontal, 20).padding(.vertical, 14).frame(minHeight: 62)
       if model.busy {
         Divider()
         HStack(spacing: 10) {
@@ -29,7 +47,7 @@ private struct PanelView: View {
         }
         .foregroundStyle(.secondary).padding(.horizontal, 20).frame(height: 48)
       }
-      if !model.result.isEmpty {
+      if !history.isOpen && !model.result.isEmpty {
         Divider()
         HStack(alignment: .top, spacing: 12) {
           Image(systemName: "arrow.turn.down.right").font(.title3)
@@ -56,7 +74,7 @@ private struct PanelView: View {
         .background(Color.accentColor.opacity(0.18), in: RoundedRectangle(cornerRadius: 10))
         .padding(8)
       }
-      if let error = model.error {
+      if let error = model.error ?? history.error {
         Text(error).foregroundStyle(.red).frame(maxWidth: .infinity, alignment: .leading)
           .padding(.horizontal, 20).padding(.bottom, 12)
       }
@@ -98,7 +116,8 @@ private struct PanelView: View {
     .background(
       GeometryReader { proxy in
         Color.clear.onChange(of: proxy.size.height, initial: true) { _, height in
-          DispatchQueue.main.async { resize(height) }
+          let extra = history.isOpen ? drawerHeight : 0
+          DispatchQueue.main.async { resize(height, extra) }
         }
       })
   }
@@ -116,10 +135,12 @@ private struct PanelView: View {
 }
 
 final class TranslatorPanel: NSPanel {
-  private let model = Translator()
+  private let model: Translator
+  private var restingTop: CGFloat = 0
   override var canBecomeKey: Bool { true }
 
-  init() {
+  init(history: History? = nil) {
+    model = Translator(history: history ?? .local())
     super.init(
       contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
       backing: .buffered, defer: false)
@@ -138,27 +159,31 @@ final class TranslatorPanel: NSPanel {
       makeKeyAndOrderFront(nil)
       return
     }
+    let screen =
+      (NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) }
+      ?? NSScreen.main)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 800, height: 600)
+    restingTop = screen.midY + screen.height * 0.18
+    let drawerHeight = min(390, max(160, screen.height - 230))
     let host = NSHostingView(
-      rootView: PanelView(model: model) { [weak self] height in
-        guard let self, self.isVisible, self.frame.height != height else { return }
-        let top = self.frame.maxY
+      rootView: PanelView(model: model, history: model.history, drawerHeight: drawerHeight) {
+        [weak self] height, extra in
+        guard let self, self.isVisible else { return }
+        // Grow history above the draft, shifting down only to stay on screen.
+        let top = min(screen.maxY - 8, max(screen.minY + height + 8, self.restingTop + extra))
         self.setFrame(
-          NSRect(x: self.frame.minX, y: top - height, width: 590, height: height), display: true)
+          NSRect(x: self.frame.minX, y: top - height, width: 590, height: height),
+          display: true)
       })
     contentView = host
     setContentSize(host.fittingSize)
-    if let screen =
-      (NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) }
-      ?? NSScreen.main)?.visibleFrame
-    {
-      setFrameTopLeftPoint(
-        NSPoint(x: screen.midX - frame.width / 2, y: screen.midY + screen.height * 0.18))
-    }
+    setFrameTopLeftPoint(NSPoint(x: screen.midX - frame.width / 2, y: restingTop))
     makeKeyAndOrderFront(nil)
   }
 
   override func orderOut(_ sender: Any?) {
     super.orderOut(sender)
+    model.saveDraft()
+    model.history.close()
     model.invalidate()
     model.text = ""
     contentView = nil
@@ -169,12 +194,45 @@ final class TranslatorPanel: NSPanel {
     if isVisible { orderOut(nil) }
   }
 
+  private func historyShortcut(_ event: NSEvent) -> Bool {
+    let history = model.history
+    let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+    if event.keyCode == kVK_ANSI_H && mods == .command {
+      history.toggle()
+      return true
+    }
+    guard history.isOpen else { return false }
+    switch (Int(event.keyCode), mods) {
+    case (kVK_Escape, []):
+      if history.confirmingClear { history.confirmingClear = false } else { history.close() }
+    case (kVK_ANSI_F, .command):
+      history.confirmingClear = false
+      history.searching = true
+    case (kVK_UpArrow, []): history.move(-1)
+    case (kVK_DownArrow, []): history.move(1)
+    case (kVK_ANSI_C, .command), (kVK_ANSI_C, [.command, .shift]):
+      if let entry = history.selected {
+        model.copyHistory(entry, original: mods.contains(.shift) || entry.answer == nil)
+      }
+    case (kVK_Return, []), (kVK_ANSI_KeypadEnter, []):
+      if !history.confirmingClear, let entry = history.selected { model.restore(entry) }
+    default: return false
+    }
+    return true
+  }
+
+  override func performKeyEquivalent(with event: NSEvent) -> Bool {
+    if event.modifierFlags.contains(.command), historyShortcut(event) { return true }
+    return super.performKeyEquivalent(with: event)
+  }
+
   override func sendEvent(_ event: NSEvent) {
     guard event.type == .keyDown, (firstResponder as? NSTextView)?.hasMarkedText() != true
     else {
       super.sendEvent(event)
       return
     }
+    if historyShortcut(event) { return }
     let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
     switch (Int(event.keyCode), mods) {
     case (kVK_Escape, []):

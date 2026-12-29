@@ -3,9 +3,28 @@ import Combine
 
 @MainActor
 final class Translator: ObservableObject {
-  @Published var text = "" { didSet { if text != oldValue { invalidate() } } }
-  @Published var mode = Mode.germanToEnglish { didSet { invalidate() } }
-  @Published var prettify = false { didSet { invalidate() } }
+  let history: History
+  private var unsaved = false
+  @Published var text = "" {
+    didSet {
+      if text != oldValue {
+        unsaved = true
+        invalidate()
+      }
+    }
+  }
+  @Published var mode = Mode.germanToEnglish {
+    didSet {
+      unsaved = true
+      invalidate()
+    }
+  }
+  @Published var prettify = false {
+    didSet {
+      unsaved = true
+      invalidate()
+    }
+  }
   @Published private(set) var result = ""
   @Published private(set) var display = AttributedString()
   @Published private(set) var busy = false
@@ -17,9 +36,11 @@ final class Translator: ObservableObject {
   private let clipboard: NSPasteboard
 
   init(
+    history: History? = nil,
     clipboard: NSPasteboard = .general,
     translate: @escaping (String, Mode, Bool) async throws -> String = Claude.translate
   ) {
+    self.history = history ?? History()
     self.clipboard = clipboard
     self.translate = translate
   }
@@ -28,6 +49,7 @@ final class Translator: ObservableObject {
     request?.cancel()
     request = nil
     feedback?.cancel()
+    historyCopy = nil
     result = ""
     display = AttributedString()
     busy = false
@@ -35,19 +57,44 @@ final class Translator: ObservableObject {
     error = nil
   }
 
+  func saveDraft() {
+    if unsaved && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      history.record(text, mode: mode, prettify: prettify)
+    }
+    unsaved = false
+  }
+
+  func restore(_ entry: HistoryEntry) {
+    saveDraft()
+    history.close()
+    mode = entry.mode
+    prettify = entry.prettify
+    text = entry.original
+    unsaved = false
+    if let answer = entry.answer { show(answer) }
+  }
+
+  private func show(_ answer: String) {
+    display =
+      mode == .fixGerman
+      ? Corrections.highlight(answer, comparedTo: text) : AttributedString(answer)
+    result = answer
+  }
+
   func submit() {
     guard !busy, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
     invalidate()
+    history.close()
+    let entry = history.record(text, mode: mode, prettify: prettify)
+    unsaved = false
     busy = true
     request = Task {
       do {
         try Task.checkCancellation()
         let answer = try await translate(text, mode, prettify)
         try Task.checkCancellation()
-        display =
-          mode == .fixGerman
-          ? Corrections.highlight(answer, comparedTo: text) : AttributedString(answer)
-        result = answer
+        history.complete(entry, with: answer)
+        show(answer)
         copy()
       } catch {
         if Task.isCancelled { return }
@@ -58,9 +105,33 @@ final class Translator: ObservableObject {
     }
   }
 
+  @Published private(set) var historyCopy: HistoryCopy?
+
+  struct HistoryCopy: Equatable {
+    let entry: HistoryEntry
+    let original: Bool
+  }
+
+  func copyHistory(_ entry: HistoryEntry, original: Bool) {
+    guard let value = original ? entry.original : entry.answer else { return }
+    feedback?.cancel()
+    copied = false
+    clipboard.clearContents()
+    guard clipboard.setString(value, forType: .string) else {
+      error = "Couldn’t copy the text."
+      return
+    }
+    historyCopy = HistoryCopy(entry: entry, original: original)
+    feedback = Task {
+      try? await Task.sleep(for: .seconds(1.5))
+      if !Task.isCancelled { historyCopy = nil }
+    }
+  }
+
   func copy() {
     guard !result.isEmpty else { return }
     feedback?.cancel()
+    historyCopy = nil
     clipboard.clearContents()
     copied = clipboard.setString(result, forType: .string)
     error = copied ? nil : "Couldn’t copy the result. Try Copy again."

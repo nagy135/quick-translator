@@ -5,6 +5,16 @@ Translate German ↔ English or fix German spelling, grammar and punctuation. Bo
 - The macOS panel runs Claude Code locally. It works independently of the server.
 - The [Android app](android/) connects to the [Go server](server/) on nixpi over Tailscale. It uses nixpi’s existing Claude Code login. The phone never needs Claude credentials.
 
+## Local history
+
+Select the clock beside the draft to open history above it. The newest entries come first. Search matches both the original and the answer. Each entry shows its direction, date, and Prettify setting when enabled. The blue, indented ↳ row is the result. Each copy button copies its own full text, even when the preview is shortened.
+
+**Restore** reopens the original, answer, direction and Prettify setting without submitting anything or writing to the clipboard. An unfinished draft is saved before you replace it. On Android the keyboard hides while browsing and returns when you close history.
+
+Each device saves submissions and unfinished drafts locally, including unsubmitted text when you dismiss the panel. Failed and cancelled requests remain as drafts. History starts with this version, persists across restarts and has no automatic expiry. The Mac uses a local SwiftData store in `~/Library/Application Support/io.github.nagy135.quick-translator/`. Android uses a private Room database excluded from backup and device transfer. No history is synced. Only explicit submissions go to the translation service.
+
+Use the trash icon on an entry to delete it. The trash icon in the header clears **all** history on this device after confirmation, including entries outside the current search.
+
 ## Android
 
 Install the signed APK on Android 8 or later and turn on Tailscale. Open **Quick Translator**, keep the prefilled URL `https://nixpi.tail6650cb.ts.net:8446`, paste the access token and tap **Connect**. The gear opens these settings again. The URL and bearer token are saved in private app preferences with backup disabled. Clearing app data removes them.
@@ -106,7 +116,10 @@ To use Option+T, add this entry under Keybind Launcher's existing `[apps]` table
 | Return | Submit and automatically copy the result |
 | Shift+Return | Insert a line break |
 | Command+Return | Copy the result again |
+| Command+H | Open or close history while the translator has focus |
 | Escape | Cancel any pending request, dismiss the panel and return focus to the previous app |
+
+While history is open, use Command+F to search and ↑ / ↓ to select. Command+C copies the selected result (or the draft if there is no result). Shift+Command+C copies the original. Return restores the selection. Escape closes history and keeps your current draft.
 
 The first launch starts in German → English with Prettify off. Switching modes keeps your draft. Dismissing the panel clears the text and keeps the mode and Prettify setting until the app quits.
 

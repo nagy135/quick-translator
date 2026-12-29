@@ -10,7 +10,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
-class Translator : ViewModel() {
+class Translator(private val persist: (HistoryDao.() -> Unit) -> Unit = {}) : ViewModel() {
     var text by mutableStateOf("")
         private set
     var mode by mutableStateOf(Mode.DE_EN)
@@ -27,6 +27,22 @@ class Translator : ViewModel() {
         private set
 
     private var request: Job? = null
+    private var unsaved = false
+
+    fun saveDraft() {
+        if (unsaved && text.isNotBlank()) {
+            val entry = HistoryEntry(text, mode, prettify)
+            persist { insert(entry) }
+        }
+        unsaved = false
+    }
+
+    fun restore(entry: HistoryEntry) {
+        saveDraft()
+        edit(entry.text, entry.mode, entry.prettify)
+        result = entry.result.orEmpty()
+        unsaved = false
+    }
 
     fun edit(draft: String = text, direction: Mode = mode, polish: Boolean = prettify) {
         request?.cancel()
@@ -34,6 +50,7 @@ class Translator : ViewModel() {
         error = null
         result = ""
         pendingCopy = false
+        if (draft != text || direction != mode || polish != prettify) unsaved = true
         text = draft
         mode = direction
         prettify = polish
@@ -42,11 +59,15 @@ class Translator : ViewModel() {
     fun submit(server: Server) {
         if (busy || text.isBlank()) return
         edit()
+        val entry = HistoryEntry(text, mode, prettify)
+        persist { insert(entry) }
+        unsaved = false
         busy = true
         request = viewModelScope.launch {
             try {
                 val answer = server.translate(text, mode, prettify)
                 ensureActive()
+                persist { complete(entry.id, answer) }
                 result = answer
                 pendingCopy = true
             } catch (e: IOException) {

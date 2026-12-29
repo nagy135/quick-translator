@@ -1,4 +1,5 @@
 plugins {
+    id("com.google.devtools.ksp") version "2.1.20-1.0.32"
     id("com.android.application") version "8.12.0"
     id("org.jetbrains.kotlin.android") version "2.1.20"
     id("org.jetbrains.kotlin.plugin.compose") version "2.1.20"
@@ -12,8 +13,8 @@ android {
         applicationId = "io.github.nagy135.quicktranslator"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1"
+        versionCode = 2
+        versionName = "0.2"
     }
     buildFeatures {
         compose = true
@@ -26,6 +27,9 @@ android {
 }
 
 dependencies {
+    implementation("androidx.room:room-runtime:2.7.2")
+    implementation("androidx.room:room-ktx:2.7.2")
+    ksp("androidx.room:room-compiler:2.7.2")
     implementation(platform("androidx.compose:compose-bom:2025.05.01"))
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-core")

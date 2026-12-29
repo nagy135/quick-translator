@@ -41,6 +41,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.edit
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
 import java.io.IOException
@@ -48,7 +50,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
-    private val translator by viewModels<Translator>()
+    private val history by lazy { HistoryStore.get(applicationContext) }
+    private val translator by viewModels<Translator> {
+        viewModelFactory { initializer { Translator(history::write) } }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -75,6 +80,7 @@ class MainActivity : ComponentActivity() {
             )
             MaterialTheme(colorScheme = scheme) {
                 val dismiss = {
+                    translator.saveDraft()
                     translator.edit("")
                     finish()
                 }
@@ -83,7 +89,7 @@ class MainActivity : ComponentActivity() {
                     Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = if (dark) .32f else .17f))
                         .clickable(remember { MutableInteractionSource() }, indication = null,
                             onClickLabel = "Dismiss", onClick = dismiss))
-                    TranslatorPanel(translator, server, settings) {
+                    TranslatorPanel(translator, server, history, settings) {
                         translator.edit()
                         settings = true
                     }
@@ -104,27 +110,35 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
-        if (!isChangingConfigurations && translator.busy) translator.edit()
+        if (!isChangingConfigurations) {
+            translator.saveDraft()
+            if (translator.busy) translator.edit()
+        }
         super.onStop()
     }
 }
 
 @Composable
-private fun TranslatorPanel(model: Translator, server: Server, settings: Boolean, configure: () -> Unit) {
+private fun TranslatorPanel(model: Translator, server: Server, history: HistoryStore, settings: Boolean, configure: () -> Unit) {
     val clipboard = LocalContext.current.getSystemService(ClipboardManager::class.java)!!
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     val colors = MaterialTheme.colorScheme
     val textStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = 18.sp, lineHeight = 24.sp)
+    var showHistory by remember { mutableStateOf(false) }
+    val writeFailed by history.writeFailed.collectAsState()
+    BackHandler(enabled = showHistory && !settings) { showHistory = false }
     var copied by remember(model.result) { mutableStateOf(false) }
     fun copy() {
         clipboard.setPrimaryClip(ClipData.newPlainText("Quick Translator", model.result))
         model.copied()
         copied = true
     }
-    LaunchedEffect(settings, lifecycle) {
-        if (!settings && lifecycle == Lifecycle.State.RESUMED) {
+    LaunchedEffect(settings, lifecycle, showHistory) {
+        if (showHistory) {
+            keyboard?.hide()
+        } else if (!settings && lifecycle == Lifecycle.State.RESUMED) {
             focus.requestFocus()
             keyboard?.show()
         }
@@ -148,75 +162,96 @@ private fun TranslatorPanel(model: Translator, server: Server, settings: Boolean
         contentColor = colors.onSurface,
         color = colors.surface.copy(alpha = .96f)
     ) {
-        Column(Modifier.verticalScroll(rememberScrollState())) {
-            Row(Modifier.padding(start = 16.dp, end = 3.dp).heightIn(min = 62.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                Icon(painterResource(R.drawable.bubble), null, Modifier.size(23.dp), colors.onSurfaceVariant)
-                BasicTextField(
-                    value = model.text, onValueChange = { model.edit(it) },
-                    modifier = Modifier.weight(1f).padding(start = 10.dp).focusRequester(focus),
-                    textStyle = textStyle.copy(color = colors.onSurface),
-                    cursorBrush = SolidColor(colors.primary), maxLines = 7,
-                    decorationBox = { field ->
-                        Box(Modifier.padding(vertical = 16.dp)) {
-                            if (model.text.isEmpty()) Text("Type or paste text", style = textStyle,
-                                color = colors.onSurfaceVariant)
-                            field()
+        Column {
+            if (showHistory) {
+                HistoryDrawer(history, Modifier.weight(1f, fill = false).heightIn(max = 510.dp),
+                    close = { showHistory = false },
+                    restore = {
+                        model.restore(it)
+                        copied = false
+                        showHistory = false
+                    })
+                HorizontalDivider()
+            }
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                if (writeFailed) Text("Couldn’t update history. Check available storage.",
+                    Modifier.padding(12.dp), color = colors.error)
+                Row(Modifier.padding(start = 16.dp, end = 3.dp).heightIn(min = 62.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Icon(painterResource(R.drawable.bubble), null, Modifier.size(23.dp), colors.onSurfaceVariant)
+                    BasicTextField(
+                        value = model.text, onValueChange = { model.edit(it) },
+                        modifier = Modifier.weight(1f).padding(start = 10.dp).focusRequester(focus),
+                        textStyle = textStyle.copy(color = colors.onSurface),
+                        cursorBrush = SolidColor(colors.primary), maxLines = if (showHistory) 1 else 7,
+                        decorationBox = { field ->
+                            Box(Modifier.padding(vertical = 16.dp)) {
+                                if (model.text.isEmpty()) Text("Type or paste text", style = textStyle,
+                                    color = colors.onSurfaceVariant)
+                                field()
+                            }
+                        }
+                    )
+                    IconButton(onClick = { showHistory = !showHistory }) {
+                        Icon(painterResource(R.drawable.history), "History", Modifier.size(22.dp),
+                            if (showHistory) colors.primary else colors.onSurfaceVariant)
+                    }
+                    IconButton(onClick = configure) {
+                        Icon(Icons.Default.Settings, "Server settings", Modifier.size(19.dp), colors.onSurfaceVariant)
+                    }
+                }
+                if (!showHistory && model.result.isNotEmpty()) {
+                    Row(Modifier.fillMaxWidth().padding(start = 7.dp, end = 7.dp, bottom = 7.dp)
+                        .background(Color(0xFF007AFF).copy(alpha = .17f), RoundedCornerShape(11.dp))
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("↳", Modifier.padding(top = 8.dp), color = colors.primary, fontSize = 21.sp)
+                        SelectionContainer(Modifier.weight(1f).heightIn(max = 220.dp)
+                            .verticalScroll(rememberScrollState()).padding(vertical = 12.dp)) {
+                            Text(remember(model.result) { model.displayResult() }, style = textStyle)
+                        }
+                        Button(onClick = ::copy, shape = RoundedCornerShape(9.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF006FE5), contentColor = Color.White),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)) {
+                            if (copied) Icon(Icons.Default.Check, null, Modifier.size(16.dp))
+                            else Icon(painterResource(R.drawable.copy), null, Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(if (copied) "Copied" else "Copy", fontSize = 13.sp)
                         }
                     }
-                )
-                IconButton(onClick = configure) {
-                    Icon(Icons.Default.Settings, "Server settings", Modifier.size(19.dp), colors.onSurfaceVariant)
                 }
-            }
-            if (model.result.isNotEmpty()) {
-                Row(Modifier.fillMaxWidth().padding(start = 7.dp, end = 7.dp, bottom = 7.dp)
-                    .background(Color(0xFF007AFF).copy(alpha = .17f), RoundedCornerShape(11.dp))
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("↳", Modifier.padding(top = 8.dp), color = colors.primary, fontSize = 21.sp)
-                    SelectionContainer(Modifier.weight(1f).heightIn(max = 220.dp)
-                        .verticalScroll(rememberScrollState()).padding(vertical = 12.dp)) {
-                        Text(remember(model.result) { model.displayResult() }, style = textStyle)
+                model.error?.let { Text(it, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 10.dp),
+                    color = colors.error, fontSize = 14.sp) }
+                HorizontalDivider(color = colors.onSurface.copy(alpha = .14f))
+                Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                    PanelAction(model.mode.label, { model.edit(direction = model.mode.next()) }) {
+                        if (model.mode == Mode.FIX) Icon(Icons.Default.Build, null, Modifier.size(14.dp))
                     }
-                    Button(onClick = ::copy, shape = RoundedCornerShape(9.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF006FE5), contentColor = Color.White),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)) {
-                        if (copied) Icon(Icons.Default.Check, null, Modifier.size(16.dp))
-                        else Icon(painterResource(R.drawable.copy), null, Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(if (copied) "Copied" else "Copy", fontSize = 13.sp)
+                    PanelAction("Prettify", { model.edit(polish = !model.prettify) }, checked = model.prettify) {
+                        Box(Modifier.size(31.dp, 18.dp).background(
+                            if (model.prettify) Color(0xFF30B95D) else colors.onSurface.copy(alpha = .25f),
+                            RoundedCornerShape(10.dp)).padding(2.dp),
+                            contentAlignment = if (model.prettify) Alignment.CenterEnd else Alignment.CenterStart) {
+                            Box(Modifier.size(14.dp).background(Color.White, RoundedCornerShape(8.dp)))
+                        }
                     }
-                }
-            }
-            model.error?.let { Text(it, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 10.dp),
-                color = colors.error, fontSize = 14.sp) }
-            HorizontalDivider(color = colors.onSurface.copy(alpha = .14f))
-            Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                PanelAction(model.mode.label, { model.edit(direction = model.mode.next()) }) {
-                    if (model.mode == Mode.FIX) Icon(Icons.Default.Build, null, Modifier.size(14.dp))
-                }
-                PanelAction("Prettify", { model.edit(polish = !model.prettify) }, checked = model.prettify) {
-                    Box(Modifier.size(31.dp, 18.dp).background(
-                        if (model.prettify) Color(0xFF30B95D) else colors.onSurface.copy(alpha = .25f),
-                        RoundedCornerShape(10.dp)).padding(2.dp),
-                        contentAlignment = if (model.prettify) Alignment.CenterEnd else Alignment.CenterStart) {
-                        Box(Modifier.size(14.dp).background(Color.White, RoundedCornerShape(8.dp)))
+                    PanelAction(when {
+                        model.busy -> "Cancel"
+                        !server.valid() -> "Connect"
+                        else -> model.mode.action
+                    }, {
+                        when {
+                            model.busy -> model.edit()
+                            !server.valid() -> configure()
+                            else -> {
+                                showHistory = false
+                                model.submit(server)
+                            }
+                        }
+                    }, enabled = !server.valid() || model.text.isNotBlank()) {
+                        if (model.busy) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
                     }
-                }
-                PanelAction(when {
-                    model.busy -> "Cancel"
-                    !server.valid() -> "Connect"
-                    else -> model.mode.action
-                }, {
-                    when {
-                        model.busy -> model.edit()
-                        !server.valid() -> configure()
-                        else -> model.submit(server)
-                    }
-                }, enabled = !server.valid() || model.text.isNotBlank()) {
-                    if (model.busy) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
                 }
             }
         }

@@ -77,7 +77,8 @@ class ServerTest {
     @Test fun editingCancelsAndOnlyCurrentAnswerCanBeCopied() = runBlocking {
         Dispatchers.setMain(coroutineContext[ContinuationInterceptor] as CoroutineDispatcher)
         try {
-            val model = Translator()
+            val history = TestHistory()
+            val model = Translator { history.it() }
             val started = CompletableDeferred<String>()
             val cancelled = CompletableDeferred<String>()
             enqueue { _, json ->
@@ -95,6 +96,8 @@ class ServerTest {
             model.submit(server)
             withTimeout(3000) { while (model.busy) delay(10) }
             assertEquals(2, http.requestCount)
+            assertEquals(listOf("alt", "neu"), history.rows.map { it.text })
+            assertEquals(listOf(null, "new"), history.rows.map { it.result })
             assertEquals("new", model.result)
             assertTrue(model.pendingCopy)
             model.copied()
