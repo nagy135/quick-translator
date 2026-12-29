@@ -13,7 +13,7 @@ final class Translator: ObservableObject {
       }
     }
   }
-  @Published var mode = Mode.germanToEnglish {
+  @Published var mode = Mode.englishToGerman {
     didSet {
       unsaved = true
       invalidate()
@@ -45,7 +45,7 @@ final class Translator: ObservableObject {
     self.translate = translate
   }
 
-  func invalidate() {
+  private func invalidate() {
     request?.cancel()
     request = nil
     feedback?.cancel()
@@ -61,6 +61,15 @@ final class Translator: ObservableObject {
     if unsaved && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
       history.record(text, mode: mode, prettify: prettify)
     }
+    unsaved = false
+  }
+
+  func dismiss() {
+    saveDraft()
+    history.close()
+    history.finishClosing()
+    text = ""
+    mode = .englishToGerman
     unsaved = false
   }
 

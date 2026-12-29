@@ -61,6 +61,7 @@ final class History: ObservableObject {
       close()
       return
     }
+    if !query.isEmpty { query = "" }
     isOpen = true
     load()
   }
@@ -69,6 +70,11 @@ final class History: ObservableObject {
     isOpen = false
     searching = false
     confirmingClear = false
+  }
+
+  // Keep the visible rows intact until the panel finishes sliding shut.
+  func finishClosing() {
+    guard !isOpen, !all.isEmpty || !query.isEmpty else { return }
     all = []
     query = ""
   }

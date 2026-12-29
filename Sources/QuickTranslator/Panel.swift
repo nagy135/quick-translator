@@ -5,20 +5,55 @@ import SwiftUI
 private struct PanelView: View {
   @ObservedObject var model: Translator
   @ObservedObject var history: History
-  let drawerHeight: CGFloat
-  let resize: (CGFloat, CGFloat) -> Void
+  let expandedHeight: CGFloat
+  let layoutChanged: (CGFloat) -> Void
+  @State private var editorHeight: CGFloat = 0
   @FocusState private var focused: Bool
 
   var body: some View {
     VStack(spacing: 0) {
-      if history.isOpen {
-        HistoryDrawer(model: model, history: history).frame(height: drawerHeight)
-      }
+      // Keep the list at its final size so rows slide into view without reflowing.
+      Color.clear.frame(minHeight: 0, idealHeight: 0, maxHeight: .infinity)
+        .overlay {
+          GeometryReader { space in
+            let height = max(0, expandedHeight - editorHeight)
+            HistoryDrawer(model: model, history: history)
+              .frame(height: height)
+              // Keep a second click from hitting a moving restore or delete button.
+              .allowsHitTesting(history.isOpen && space.size.height >= height - 1)
+          }
+        }
+        .clipped()
+        .contentShape(Rectangle())
+        .accessibilityHidden(!history.isOpen)
+      // Leave space for the history header and a row even with a long translation.
+      editor
+        .frame(maxHeight: expandedHeight - min(170, expandedHeight * 0.4))
+        .fixedSize(horizontal: false, vertical: true)
+        .background {
+          GeometryReader { proxy in
+            Color.clear
+              .onChange(of: proxy.size.height, initial: true) { _, height in
+                editorHeight = height
+                layoutChanged(height)
+              }
+              .onChange(of: history.isOpen) { _, _ in layoutChanged(proxy.size.height) }
+          }
+        }
+    }
+    .frame(width: PanelLayout.width)
+    .clipShape(RoundedRectangle(cornerRadius: 18))
+    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
+    .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(.primary.opacity(0.13)))
+  }
+
+  private var editor: some View {
+    VStack(spacing: 0) {
       HStack(alignment: .firstTextBaseline, spacing: 12) {
         Image(systemName: "character.bubble").foregroundStyle(.secondary)
         TextField("Type or paste text", text: $model.text, axis: .vertical)
           .textFieldStyle(.plain)
-          .lineLimit(1...(history.isOpen ? 2 : 7))
+          .lineLimit(1...(expandedHeight < 460 ? 3 : 7))
           .focused($focused)
           .onAppear { focused = true }
           .onChange(of: history.isOpen) { _, open in focused = !open }
@@ -30,6 +65,7 @@ private struct PanelView: View {
             key("⌘H")
           }
           .padding(6)
+          .contentShape(Rectangle())
           .background(
             history.isOpen ? Color.accentColor.opacity(0.15) : Color.clear,
             in: RoundedRectangle(cornerRadius: 8))
@@ -47,7 +83,7 @@ private struct PanelView: View {
         }
         .foregroundStyle(.secondary).padding(.horizontal, 20).frame(height: 48)
       }
-      if !history.isOpen && !model.result.isEmpty {
+      if !model.result.isEmpty {
         Divider()
         HStack(alignment: .top, spacing: 12) {
           Image(systemName: "arrow.turn.down.right").font(.title3)
@@ -110,16 +146,6 @@ private struct PanelView: View {
       .buttonStyle(.plain).font(.system(size: 13, weight: .medium))
       .padding(.horizontal, 18).frame(height: 43)
     }
-    .frame(width: 590).fixedSize(horizontal: false, vertical: true)
-    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
-    .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(.primary.opacity(0.13)))
-    .background(
-      GeometryReader { proxy in
-        Color.clear.onChange(of: proxy.size.height, initial: true) { _, height in
-          let extra = history.isOpen ? drawerHeight : 0
-          DispatchQueue.main.async { resize(height, extra) }
-        }
-      })
   }
 
   private var answer: some View {
@@ -134,9 +160,50 @@ private struct PanelView: View {
   }
 }
 
+struct PanelLayout {
+  static let width: CGFloat = 590
+  let screen: NSRect
+
+  var expandedFrame: NSRect {
+    let margin = (screen.height * 0.2).rounded()
+    return NSRect(
+      x: (screen.midX - Self.width / 2).rounded(), y: screen.minY + margin,
+      width: Self.width, height: screen.height - 2 * margin)
+  }
+
+  func frame(editorHeight: CGFloat, fraction: CGFloat) -> NSRect {
+    let expanded = expandedFrame
+    let restingTop = (screen.midY + screen.height * 0.18).rounded()
+    let restingBottom = max(screen.minY, restingTop - editorHeight)
+    let bottom = restingBottom + ((expanded.minY - restingBottom) * fraction).rounded()
+    let top = restingTop + ((expanded.maxY - restingTop) * fraction).rounded()
+    return NSRect(x: expanded.minX, y: bottom, width: Self.width, height: top - bottom)
+  }
+}
+
+struct DrawerMotion {
+  private var progress: CGFloat = 0
+  private static let duration: TimeInterval = 0.21
+
+  var fraction: CGFloat { progress * progress * (3 - 2 * progress) }
+
+  // Reverse on the same timeline, including when the shortcut is pressed
+  // several times before the next refresh.
+  mutating func advance(open: Bool, elapsed: TimeInterval, reduceMotion: Bool) -> Bool {
+    let target: CGFloat = open ? 1 : 0
+    let step = max(0, elapsed) / Self.duration
+    progress = reduceMotion ? target : min(1, max(0, progress + (open ? step : -step)))
+    return progress == target
+  }
+}
+
 final class TranslatorPanel: NSPanel {
   private let model: Translator
-  private var restingTop: CGFloat = 0
+  private var editorHeight: CGFloat = 0
+  private var panelLayout = PanelLayout(screen: .zero)
+  private var motion = DrawerMotion()
+  private var refresh: CADisplayLink?
+  private var lastTimestamp: CFTimeInterval = 0
   override var canBecomeKey: Bool { true }
 
   init(history: History? = nil) {
@@ -162,30 +229,53 @@ final class TranslatorPanel: NSPanel {
     let screen =
       (NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) }
       ?? NSScreen.main)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 800, height: 600)
-    restingTop = screen.midY + screen.height * 0.18
-    let drawerHeight = min(390, max(160, screen.height - 230))
+    panelLayout = PanelLayout(screen: screen)
     let host = NSHostingView(
-      rootView: PanelView(model: model, history: model.history, drawerHeight: drawerHeight) {
-        [weak self] height, extra in
-        guard let self, self.isVisible else { return }
-        // Grow history above the draft, shifting down only to stay on screen.
-        let top = min(screen.maxY - 8, max(screen.minY + height + 8, self.restingTop + extra))
-        self.setFrame(
-          NSRect(x: self.frame.minX, y: top - height, width: 590, height: height),
-          display: true)
+      rootView: PanelView(
+        model: model, history: model.history, expandedHeight: panelLayout.expandedFrame.height
+      ) {
+        [weak self] height in
+        self?.requestLayout(editorHeight: height)
       })
+    // Measure before disabling automatic sizing. From here on only the
+    // panel adjusts its frame, including during drawer reversals.
+    editorHeight = host.fittingSize.height
+    host.sizingOptions = []
     contentView = host
-    setContentSize(host.fittingSize)
-    setFrameTopLeftPoint(NSPoint(x: screen.midX - frame.width / 2, y: restingTop))
+    setFrame(panelLayout.frame(editorHeight: editorHeight, fraction: 0), display: false)
     makeKeyAndOrderFront(nil)
   }
 
+  private func requestLayout(editorHeight: CGFloat) {
+    self.editorHeight = editorHeight
+    guard refresh == nil, isVisible else { return }
+    lastTimestamp = CACurrentMediaTime()
+    let link = displayLink(target: self, selector: #selector(updateFrame(_:)))
+    refresh = link
+    link.add(to: .main, forMode: .common)
+  }
+
+  @objc private func updateFrame(_ link: CADisplayLink) {
+    guard refresh === link else { return }
+    let finished = motion.advance(
+      open: model.history.isOpen, elapsed: link.targetTimestamp - lastTimestamp,
+      reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+    lastTimestamp = link.targetTimestamp
+    let next = panelLayout.frame(editorHeight: editorHeight, fraction: motion.fraction)
+    if next != frame { setFrame(next, display: true) }
+    if finished {
+      link.invalidate()
+      refresh = nil
+      model.history.finishClosing()
+    }
+  }
+
   override func orderOut(_ sender: Any?) {
+    refresh?.invalidate()
+    refresh = nil
+    motion = DrawerMotion()
     super.orderOut(sender)
-    model.saveDraft()
-    model.history.close()
-    model.invalidate()
-    model.text = ""
+    model.dismiss()
     contentView = nil
   }
 
@@ -198,7 +288,7 @@ final class TranslatorPanel: NSPanel {
     let history = model.history
     let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
     if event.keyCode == kVK_ANSI_H && mods == .command {
-      history.toggle()
+      if !event.isARepeat { history.toggle() }
       return true
     }
     guard history.isOpen else { return false }

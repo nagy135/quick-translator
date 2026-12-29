@@ -80,20 +80,39 @@ final class HistoryTests: XCTestCase {
   }
 
   @MainActor
+  func testClosingKeepsRowsUntilDrawerIsHidden() async {
+    let history = History()
+    history.record("one", mode: .englishToGerman, prettify: false)
+    history.record("two", mode: .englishToGerman, prettify: false)
+    history.toggle()
+    history.query = "one"
+    history.close()
+    XCTAssertEqual(history.entries.map(\.original), ["one"])
+    history.toggle()
+    history.finishClosing()
+    XCTAssertEqual(history.entries.count, 2)
+    history.close()
+    history.finishClosing()
+    XCTAssertTrue(history.entries.isEmpty)
+    XCTAssertNil(history.selected)
+  }
+
+  @MainActor
   func testPanelShortcuts() async throws {
     _ = NSApplication.shared
     let history = History()
     let panel = TranslatorPanel(history: history)
     history.record("one", mode: .englishToGerman, prettify: false)
     history.record("two", mode: .englishToGerman, prettify: true)
-    func key(_ code: Int, _ flags: NSEvent.ModifierFlags = []) -> NSEvent {
+    func key(_ code: Int, _ flags: NSEvent.ModifierFlags = [], repeating: Bool = false) -> NSEvent {
       NSEvent.keyEvent(
         with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
         windowNumber: panel.windowNumber, context: nil, characters: "",
         charactersIgnoringModifiers: "",
-        isARepeat: false, keyCode: UInt16(code))!
+        isARepeat: repeating, keyCode: UInt16(code))!
     }
     XCTAssertTrue(panel.performKeyEquivalent(with: key(kVK_ANSI_H, .command)))
+    panel.sendEvent(key(kVK_ANSI_H, .command, repeating: true))
     XCTAssertTrue(history.isOpen)
     panel.sendEvent(key(kVK_DownArrow))
     XCTAssertEqual(history.selected?.original, "one")

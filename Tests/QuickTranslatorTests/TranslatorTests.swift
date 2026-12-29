@@ -5,9 +5,9 @@ import XCTest
 
 final class TranslatorTests: XCTestCase {
   func testModesAndInstructions() {
-    XCTAssertEqual(Mode.germanToEnglish.next, .englishToGerman)
-    XCTAssertEqual(Mode.englishToGerman.next, .fixGerman)
-    XCTAssertEqual(Mode.fixGerman.next, .germanToEnglish)
+    XCTAssertEqual(Mode.englishToGerman.next, .germanToEnglish)
+    XCTAssertEqual(Mode.germanToEnglish.next, .fixGerman)
+    XCTAssertEqual(Mode.fixGerman.next, .englishToGerman)
     for mode in Mode.allCases {
       for prettify in [false, true] {
         let args = Claude.arguments(mode: mode, prettify: prettify)
@@ -21,6 +21,30 @@ final class TranslatorTests: XCTestCase {
         XCTAssertEqual(prompt.contains("Correct German"), mode == .fixGerman)
       }
     }
+  }
+
+  @MainActor
+  func testDismissResetsDirectionAfterSavingDraft() async {
+    let model = Translator()
+    XCTAssertEqual(model.mode, .englishToGerman)
+    model.prettify = true
+    for mode in [Mode.germanToEnglish, .fixGerman] {
+      model.mode = mode
+      model.text = "Hallo"
+      model.dismiss()
+      XCTAssertEqual(model.mode, .englishToGerman)
+      XCTAssertTrue(model.text.isEmpty)
+      XCTAssertTrue(model.prettify)
+      model.history.toggle()
+      XCTAssertEqual(model.history.selected?.mode, mode)
+      model.history.close()
+    }
+  }
+
+  func testStoredHistoryDirectionsKeepTheirMeaning() {
+    XCTAssertEqual(Mode(rawValue: 0), .germanToEnglish)
+    XCTAssertEqual(Mode(rawValue: 1), .englishToGerman)
+    XCTAssertEqual(Mode(rawValue: 2), .fixGerman)
   }
 
   func testOnlyCompleteResultsAccepted() throws {

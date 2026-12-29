@@ -111,7 +111,7 @@ To use Option+T, add this entry under Keybind Launcher's existing `[apps]` table
 
 | Key | Action |
 | --- | --- |
-| Tab | Cycle German → English, English → German, German → German 🔧 |
+| Tab | Cycle English → German, German → English, German → German 🔧 |
 | Shift+Tab | Toggle Prettify |
 | Return | Submit and automatically copy the result |
 | Shift+Return | Insert a line break |
@@ -121,7 +121,7 @@ To use Option+T, add this entry under Keybind Launcher's existing `[apps]` table
 
 While history is open, use Command+F to search and ↑ / ↓ to select. Command+C copies the selected result (or the draft if there is no result). Shift+Command+C copies the original. Return restores the selection. Escape closes history and keeps your current draft.
 
-The first launch starts in German → English with Prettify off. Switching modes keeps your draft. Dismissing the panel clears the text and keeps the mode and Prettify setting until the app quits.
+The Mac panel opens in English → German every time. Press Tab once for German → English or twice to correct German. Switching modes keeps your draft. Dismissing the panel saves unfinished text in history and clears the editor. Prettify starts off and keeps its setting until the app quits.
 
 With Prettify off, translations stay close to the source. Fix German makes minimal spelling, punctuation and grammar corrections. With Prettify on, Claude also smooths the wording. Fix German underlines changed words for short texts. Underlines stay out of the clipboard.
 

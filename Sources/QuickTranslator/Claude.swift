@@ -1,9 +1,17 @@
 import Foundation
 
 enum Mode: Int, CaseIterable {
-  case germanToEnglish, englishToGerman, fixGerman
+  // These values are stored in local history, independently of the Tab order.
+  case germanToEnglish = 0, englishToGerman = 1, fixGerman = 2
 
-  var next: Mode { Self.allCases[(rawValue + 1) % Self.allCases.count] }
+  var next: Mode {
+    switch self {
+    case .englishToGerman: .germanToEnglish
+    case .germanToEnglish: .fixGerman
+    case .fixGerman: .englishToGerman
+    }
+  }
+
   var source: String { self == .englishToGerman ? "English" : "German" }
   var target: String { self == .germanToEnglish ? "English" : "German" }
   var action: String { self == .fixGerman ? "Fix German" : "Translate" }
